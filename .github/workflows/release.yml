@@ -1,0 +1,57 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            .
+            plugins/rust-search
+            plugins/rustpad
+
+      - name: Build all plugins and WinRust.exe
+        run: powershell -ExecutionPolicy Bypass -File scripts\build-all.ps1
+
+      - name: Build winrust-sign
+        run: cargo build --release -p winrust-sign
+
+      - name: Prepare and sign release manifest
+        env:
+          SIGN_KEY_HEX: ${{ secrets.WINRUST_SIGNING_KEY }}
+          TAG_NAME: ${{ github.ref_name }}
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force release-out | Out-Null
+          Copy-Item target\release\plugin-launcher.exe release-out\WinRust.exe -Force
+          $sha = (Get-FileHash release-out\WinRust.exe -Algorithm SHA256).Hash.ToLower()
+          $manifest = "winrust-manifest 1`nversion $env:TAG_NAME`n$sha WinRust.exe`n"
+          [System.IO.File]::WriteAllText((Resolve-Path release-out).Path + "\manifest.txt", $manifest, [System.Text.UTF8Encoding]::new($false))
+
+          $keyFile = Join-Path $env:RUNNER_TEMP "update-signing.key"
+          [System.IO.File]::WriteAllText($keyFile, $env:SIGN_KEY_HEX.Trim(), [System.Text.UTF8Encoding]::new($false))
+          $env:WINRUST_SIGNING_KEY = $keyFile
+          & target\release\winrust-sign.exe sign release-out\manifest.txt release-out\manifest.sig
+          Remove-Item $keyFile -Force
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ github.ref_name }}" `
+            release-out\WinRust.exe `
+            release-out\manifest.txt `
+            release-out\manifest.sig `
+            --title "WinRust ${{ github.ref_name }}" `
+            --generate-notes
