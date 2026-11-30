@@ -24,6 +24,7 @@ pub mod reg;
 pub mod search;
 pub mod settings;
 pub mod style;
+pub mod shortcuts;
 pub mod svc;
 pub mod wallpaper;
 

@@ -72,9 +72,10 @@ unsafe fn load_card_icon(w: HWND) -> HICON {
 
 /// Live previews of `wins` drawn by DWM into `host` over the cards. 0 where there is none (minimized windows show
 /// nothing in DWM: their card keeps the big icon painted underneath).
-pub(crate) unsafe fn register(host: HWND, wins: &[HWND], rects: &[RECT]) -> Vec<isize> {
+pub(crate) unsafe fn register(host: HWND, wins: &[HWND], rects: &[RECT], previews: bool) -> Vec<isize> {
     let icons = wins.iter().map(|&w| load_card_icon(w)).collect();
     CARD_ICONS.with_borrow_mut(|all| { all.insert(host as usize, icons); });
+    if !previews { return Vec::new(); }
     wins.iter().zip(rects).map(|(&w, r)| {
         let mut id = 0isize;
         if IsIconic(w) != 0 || DwmRegisterThumbnail(host, w, &mut id) != 0 {
@@ -111,7 +112,7 @@ pub(crate) unsafe fn unregister(host: HWND, ids: &mut Vec<isize>) {
 
 /// Paints the cards (background, title row with icon and close box, big icon where DWM shows no preview) of `host`.
 /// `sel` gets the accent ring.
-pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[isize], sel: Option<usize>) {
+pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[isize], sel: Option<usize>, hovered: Option<usize>) {
     let mut ps: PAINTSTRUCT = zeroed();
     let dc = BeginPaint(host, &mut ps);
     let mut r: RECT = zeroed();
@@ -128,7 +129,7 @@ pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[isi
         if on {
             fill(mem, *c, pal().accent, sc(12));
         }
-        fill(mem, RECT { left: c.left + sc(2), top: c.top + sc(2), right: c.right - sc(2), bottom: c.bottom - sc(2) }, if on { pal().active } else { pal().hover }, sc(10));
+        fill(mem, RECT { left: c.left + sc(2), top: c.top + sc(2), right: c.right - sc(2), bottom: c.bottom - sc(2) }, if on || hovered == Some(k) { pal().active } else { pal().hover }, sc(10));
         let ic = CARD_ICONS.with_borrow(|all| all.get(&(host as usize)).and_then(|icons| icons.get(k)).copied().unwrap_or(null_mut()));
         let ic = if ic.is_null() { LoadIconW(null_mut(), IDI_APPLICATION) } else { ic };
         let t = sc(TITLE);
@@ -137,7 +138,7 @@ pub(crate) unsafe fn paint(host: HWND, wins: &[HWND], rects: &[RECT], ids: &[isi
         let n = GetWindowTextW(w, b.as_mut_ptr(), 256).max(0) as usize;
         let x = close_rect(c);
         text(mem, &String::from_utf16_lossy(&b[..n]), RECT { left: c.left + sc(30), top: c.top, right: x.left - sc(4), bottom: c.top + t }, pal().text, 0);
-        if on {
+        if on || hovered == Some(k) {
             text(mem, "\u{2715}", x, pal().text, DT_CENTER);
         }
         if ids.get(k).is_none_or(|&id| id == 0) {
@@ -166,6 +167,7 @@ thread_local! {
 
 /// Shows the windows of app button `btn` as live previews above it. False when it has no windows (the caller shows the tip).
 pub(crate) unsafe fn show_preview(btn: i32, cx: i32) -> bool {
+    if SWITCHING.load(Relaxed) { return false; }
     let wins: Vec<HWND> = BTNS.with_borrow(|b| b.get(btn as usize).map(|b| b.wins.clone()).unwrap_or_default()).into_iter().filter(|&w| IsWindow(w) != 0).collect();
     let pv = PVWND.get();
     if wins.is_empty() || pv.is_null() || btn <= 0 {
@@ -195,7 +197,7 @@ unsafe fn layout(pv: HWND, wins: Vec<HWND>, cx: i32) {
         let x = (cx - w / 2).min(scw - w - sc(4)).max(sc(4));
         SetWindowPos(pv, HWND_TOPMOST, x, if at_top() { bar_h() - bar_off() + sc(6) } else { bar_top() + bar_off() - h - sc(6) }, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
     }
-    let ids = register(pv, &wins, &rects);
+    let ids = register(pv, &wins, &rects, true);
     PV.set((wins, rects, ids, None));
     InvalidateRect(pv, null(), 0);
 }
@@ -215,7 +217,7 @@ pub(crate) unsafe fn hide_preview() {
 pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
     match msg {
-        WM_PAINT => PV.with_borrow(|(w, r, ids, sel)| paint(hwnd, w, r, ids, *sel)),
+        WM_PAINT => PV.with_borrow(|(w, r, ids, sel)| paint(hwnd, w, r, ids, *sel, *sel)),
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
         WM_MOUSEMOVE => {
             let k = PV.with_borrow(|p| card_at(&p.1, x, y));
@@ -264,6 +266,21 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
 #[cfg(test)]
 mod tests {
     use super::grid;
+
+    #[test]
+    fn icon_mode_skips_live_thumbnail_registration() {
+        unsafe {
+            use super::*;
+            let host = 2usize as HWND;
+            let source = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, 80, 40, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!source.is_null());
+            let mut ids = register(host, &[source], &[RECT { left: 0, top: 0, right: 80, bottom: 40 }], false);
+            assert!(ids.is_empty());
+            assert_eq!(CARD_ICONS.with_borrow(|all| all[&(host as usize)].len()), 1);
+            unregister(host, &mut ids);
+            DestroyWindow(source);
+        }
+    }
 
     #[test]
     fn closing_a_popup_releases_its_icon_copies() {

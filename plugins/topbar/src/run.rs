@@ -1,6 +1,7 @@
 //! topbar: run (split out of main.rs; shares its items through `super::*`).
 use super::*;
 
+thread_local! { static SEARCH_DOWN: Cell<u32> = const { Cell::new(0) }; }
 static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_HELD: AtomicBool = AtomicBool::new(false);
 static WIN_DOWN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -72,6 +73,19 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             // Win+Shift+S is our own region clipper (also under Explorer); without explorer nobody opens the screen
             // capture either: PrtSc (when Windows is set to snip with it; otherwise it copies the screen by itself) does it here
             let held = |vk: u16| GetAsyncKeyState(vk as i32) < 0;
+            if SEARCH_DOWN.get() == k.vkCode && SEARCH_DOWN.get() != 0 {
+                if !down0 { SEARCH_DOWN.set(0); }
+                return 1;
+            }
+            let mods = if shortcuts::uses_key(k.vkCode) {
+                u32::from(k.flags & LLKHF_ALTDOWN != 0) | (u32::from(held(VK_CONTROL)) << 1)
+                    | (u32::from(held(VK_SHIFT)) << 2) | (u32::from(held(VK_LWIN) || held(VK_RWIN)) << 3)
+            } else { 0 };
+            if down0 && !SWITCHING.load(Relaxed) && shortcuts::is_search(k.vkCode, mods) {
+                SEARCH_DOWN.set(k.vkCode);
+                PostMessageW(BAR.load(Relaxed) as HWND, QUICK_SEARCH, 0, 0);
+                return 1;
+            }
             // Ctrl+Alt+T runs the same tiling action as the gear menu, once per key press.
             if k.vkCode == b'T' as u32 {
                 if !down0 {
@@ -184,7 +198,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             let bar = BAR.load(Relaxed) as HWND;
             // Alt+Tab: our own switcher. Without explorer Windows only flips to the next window blindly, and a fullscreen
             // game often takes the focus straight back.
-            if k.vkCode == VK_TAB as u32 && k.flags & LLKHF_ALTDOWN != 0 && GetAsyncKeyState(VK_CONTROL as i32) >= 0 {
+            if shortcuts::is_switch(k.vkCode, mods) {
                 if down {
                     SWITCHING.store(true, Relaxed);
                     PostMessageW(bar, ALT_TAB, (GetAsyncKeyState(VK_SHIFT as i32) < 0) as usize, 0);
@@ -214,7 +228,7 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                     }
                     return 1;
                 }
-                if matches!(k.vkCode as u16, VK_LMENU | VK_RMENU | VK_MENU) && !down {
+                if shortcuts::ends_switch(k.vkCode as u16) && !down {
                     SWITCHING.store(false, Relaxed);
                     keys(&[0xE8]); // the target app must not take the lone Alt release as "open the menu bar"
                     PostMessageW(bar, ALT_UP, 0, 0);

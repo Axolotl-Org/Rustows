@@ -1070,12 +1070,21 @@ pub fn context_menu(x: i32) {
 /// Starts the fade-out of the open flyout (it stays as a ghost window until the fade ends).
 pub fn close() {
     let h = FH.replace(null_mut());
-    FLY.set(None);
+    let previous = FLY.replace(None);
+    shortcuts::end_edit();
+    if previous == Some(Kind::Start) {
+        ICONS.with_borrow_mut(|icons| {
+            for (_, icon) in icons.drain() {
+                if !icon.is_null() { unsafe { DestroyIcon(icon); } }
+            }
+        });
+    }
     if h.is_null() {
         return;
     }
     unsafe {
         kill_ghost();
+        if !i18n::style::bar_anim() { DestroyWindow(h); return; }
         GHOST.set((h, now_ms(), FIN.get()));
         KillTimer(h, 1);
         KillTimer(h, 2);
@@ -1141,7 +1150,8 @@ pub(crate) fn move_to_bar(k: Kind, bar: RECT, top: bool) {
     let x = if k == Kind::Start { (bar.left + bar.right - w) / 2 } else { bar.right - w - sc(8) };
     let y = if top { bar.bottom + sc(8) } else { bar.top - sc(8) - h };
     FIN.set((x, y));
-    unsafe { SetWindowPos(FH.get(), null_mut(), x, y + sc(14), 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
+    let dy = if i18n::style::bar_anim() { sc(14) } else { 0 };
+    unsafe { SetWindowPos(FH.get(), null_mut(), x, y + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
 /// Moves the just opened context menu to sit above/below `cx` on another monitor's bar (`bar`, screen coordinates).
@@ -1157,7 +1167,11 @@ pub(crate) fn move_menu_to_bar(bar: RECT, cx: i32, top: bool) {
     unsafe { SetWindowPos(FH.get(), null_mut(), x, y + dy, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE) };
 }
 
-pub fn toggle(k: Kind) {
+pub fn toggle(k: Kind) { toggle_at(k, false); }
+
+pub fn toggle_search() { toggle_at(Kind::Start, true); }
+
+fn toggle_at(k: Kind, centered: bool) {
     // The panel counts as open only while its window is alive: Alt+F4 (or anything else destroying the window behind our
     // back) leaves the state saying "open", and then every Win press would only "close" a dead window and never open a new
     // one — the button looks dead until the bar restarts.
@@ -1209,8 +1223,19 @@ pub fn toggle(k: Kind) {
         // min/max, not clamp: a page taller than the screen (the bar page at 150 %) made clamp panic and the menu never
         // showed on a side bar (#271)
         let fy = if vert() && k == Kind::Menu { (MENU_X.get() - h / 2).min(GetSystemMetrics(SM_CYSCREEN) - h - sc(8)).max(sc(8)) } else { pop_y(h) }; // above the bar (below it at the top of the screen)
-        let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + sc(14), w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
-        SetLayeredWindowAttributes(hw, 0, 0, LWA_ALPHA); // starts invisible, anim_step fades it in
+        let (x, fy) = if centered {
+            let mut pt: POINT = zeroed();
+            GetCursorPos(&mut pt);
+            let mut mi: MONITORINFO = zeroed();
+            mi.cbSize = size_of::<MONITORINFO>() as u32;
+            if GetMonitorInfoW(MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST), &mut mi) != 0 {
+                ((mi.rcWork.left + mi.rcWork.right - w) / 2, (mi.rcWork.top + mi.rcWork.bottom - h) / 2)
+            } else { (x, fy) }
+        } else { (x, fy) };
+        let animate = i18n::style::bar_anim();
+        let dy = if animate { sc(14) } else { 0 };
+        let hw = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_LAYERED, class.as_ptr(), null(), WS_POPUP, x, fy + dy, w, h, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+        SetLayeredWindowAttributes(hw, 0, if animate { 0 } else { 255 }, LWA_ALPHA);
         if k == Kind::Start {
             // accept file drops (an app dragged onto the panel is added to Start); the bar may be elevated, so lift UIPI for them
             DragAcceptFiles(hw, 1);
@@ -1226,7 +1251,7 @@ pub fn toggle(k: Kind) {
         ShowWindow(hw, SW_SHOW);
         force_fg(hw);
         SetTimer(hw, 1, 1000, None);
-        SetTimer(hw, 3, 15, None);
+        if animate { SetTimer(hw, 3, 15, None); }
     }
 }
 
@@ -2119,6 +2144,7 @@ unsafe extern "system" fn proc(hw: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
         return DefWindowProcW(hw, msg, wp, lp); // ghost or a window still being created
     }
     let Some(k) = FLY.get() else { return DefWindowProcW(hw, msg, wp, lp) };
+    if k == Kind::Menu && msg == WM_KEYDOWN && shortcuts::key_pressed(wp as u32) { return 0; }
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16 & 0xffff) as i16 as i32);
     match msg {
         WM_PAINT => paint(hw, k),

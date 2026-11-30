@@ -684,11 +684,14 @@ mod tests {
     }
 
     #[test]
-    fn icon_size_accepts_menu_choices_only() {
+    fn icon_size_accepts_slider_values() {
         assert_eq!(valid_icon_size(50), Some(50));
         assert_eq!(valid_icon_size(60), Some(60));
         assert_eq!(valid_icon_size(100), Some(100));
-        assert_eq!(valid_icon_size(55), None);
+        assert_eq!(valid_icon_size(55), Some(55));
+        assert_eq!(valid_icon_size(40), Some(40));
+        assert_eq!(valid_icon_size(140), Some(140));
+        assert_eq!(valid_icon_size(141), None);
         assert_eq!(valid_icon_size(0), None);
     }
 }

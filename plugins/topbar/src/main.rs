@@ -32,6 +32,7 @@ mod lang;
 mod settings;
 mod second; // a bar on every other monitor
 mod notif; // notifications under the calendar
+mod shortcuts;
 mod thumbs;
 mod wmi;
 use {tray::*, status::*, run::*, shot::*, lang::*, settings::*};
@@ -155,6 +156,7 @@ const CLOCK_PAD: i32 = 10; // air on each side of the clock block
 const CLOCK_MIN: i32 = 72; // a short date ("1/1/2026") must not make the block hug its edges
 const SYS_GRP: i32 = -11; // hover key of the one pill around wifi + volume + battery (they open the same panel)
 const WIN_START: u32 = WM_APP + 10; // posted by the keyboard hook: Win key pressed alone
+const QUICK_SEARCH: u32 = WM_APP + 20;
 const ALT_TAB: u32 = WM_APP + 11; // posted by the keyboard hook: Alt+Tab (wp 1 = Shift held: backwards)
 const ALT_UP: u32 = WM_APP + 12; // posted by the keyboard hook: Alt released while switching (wp 1 = Esc: cancel)
 static SWITCHING: AtomicBool = AtomicBool::new(false); // Alt+Tab switcher open (the hook thread reads it)
@@ -365,10 +367,11 @@ unsafe fn fly_toggle() {
     SetWindowRgn(w, CreateRoundRectRgn(0, 0, fw + 1, fh + 1, rr(12), rr(12)), 1);
     let (x, y) = if vert() { (side_x(fw), (cx - fh / 2).min(GetSystemMetrics(SM_CYSCREEN) - fh - sc(8)).max(sc(8))) } else { ((cx - fw / 2).min(scr - fw - sc(8)).max(sc(8)), pop_y(fh)) };
     TF_ANIM.set((now_ms(), x, y));
-    SetLayeredWindowAttributes(w, 0, 0, LWA_ALPHA); // tf_step fades it in
-    SetWindowPos(w, HWND_TOPMOST, x, y + tf_slide(0.0), fw, fh, SWP_SHOWWINDOW);
+    let animate = i18n::style::bar_anim();
+    SetLayeredWindowAttributes(w, 0, if animate { 0 } else { 255 }, LWA_ALPHA);
+    SetWindowPos(w, HWND_TOPMOST, x, y + if animate { tf_slide(0.0) } else { 0 }, fw, fh, SWP_SHOWWINDOW);
     InvalidateRect(BAR.load(Relaxed) as HWND, null(), 0); // the bar's chevron turns with it
-    SetTimer(w, 1, 15, None);
+    if animate { SetTimer(w, 1, 15, None); }
     SetForegroundWindow(w); // so that WM_ACTIVATE tells us when the user clicks elsewhere
 }
 
@@ -608,17 +611,9 @@ const SW_CLIP_TIMER: usize = 9;
 thread_local! {
     static SW_MON: Cell<RECT> = const { Cell::new(RECT { left: 0, top: 0, right: 0, bottom: 0 }) }; // the monitor it is shown on
     static SW_CARDS: RefCell<(Vec<RECT>, Vec<isize>)> = const { RefCell::new((Vec::new(), Vec::new())) }; // card rects, DWM previews
-    // where the pointer was when the switcher opened: a window appearing under a still pointer gets a WM_MOUSEMOVE,
-    // which must not pick the card under it (#183, #116); None once the pointer really moved
-    static SW_PT: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
+    static SW_HOVER: Cell<Option<usize>> = const { Cell::new(None) };
     // a game's cursor clip when the switcher opened, and its window: put back on close when we return to it
     static SW_CLIP: Cell<Option<(RECT, HWND)>> = const { Cell::new(None) };
-}
-
-unsafe fn cursor() -> (i32, i32) {
-    let mut p: POINT = zeroed();
-    GetCursorPos(&mut p);
-    (p.x, p.y)
 }
 
 /// A clip smaller than the whole virtual desktop: a game (or another app) has confined the pointer.
@@ -636,16 +631,16 @@ unsafe fn alt_tab(back: bool) {
         EnumWindows(Some(collect), &mut v as *mut _ as LPARAM); // z-order: the active window first, then the one before it
         // per monitor: only the windows on the active window's monitor (when there is another one to switch to), shown on that monitor
         let mut mon = RECT { left: 0, top: 0, right: GetSystemMetrics(SM_CXSCREEN), bottom: GetSystemMetrics(SM_CYSCREEN) };
-        if i18n::style::alttab_per_monitor() && !v.is_empty() {
+        if !v.is_empty() {
             let of = |w: HWND| MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST);
             let m0 = of(v[0]);
             let mut mi: MONITORINFO = zeroed();
             mi.cbSize = size_of::<MONITORINFO>() as u32;
             if GetMonitorInfoW(m0, &mut mi) != 0 {
-                let same: Vec<HWND> = v.iter().copied().filter(|&w| of(w) == m0).collect();
-                if same.len() > 1 {
-                    v = same;
-                    mon = mi.rcMonitor;
+                mon = mi.rcWork;
+                if i18n::style::alttab_per_monitor() {
+                    let same: Vec<HWND> = v.iter().copied().filter(|&w| of(w) == m0).collect();
+                    if same.len() > 1 { v = same; }
                 }
             }
         }
@@ -655,7 +650,8 @@ unsafe fn alt_tab(back: bool) {
         }
         SW.set((v, if n == 1 { 0 } else if back { n - 1 } else { 1 }));
         SW_MON.set(mon);
-        SW_PT.set(Some(cursor()));
+        thumbs::hide_preview();
+        hide_tip(BAR.load(Relaxed) as HWND);
         // a game in mouse-look clips the pointer to a pixel at its center and re-clips it while it keeps the focus, so the
         // pointer snaps back the moment it leaves the cards. Take the focus (as the system switcher does) so the game lets
         // the pointer go anywhere, and release the clip too in case it keeps it without the focus.
@@ -685,13 +681,16 @@ unsafe fn sw_layout(sw: HWND) {
     let (scr, sch) = (mon.right - mon.left, mon.bottom - mon.top);
     let pad = sc(thumbs::GAP) + sc(4);
     let wins = SW.with_borrow(|(v, _)| v.clone());
-    let (mut rects, tw, th) = thumbs::grid(wins.len(), scr * 9 / 10 - 2 * pad, sch * 8 / 10 - 2 * pad, sc(thumbs::CARD_W * 3 / 2), sc(thumbs::CARD_H * 3 / 2), sc(thumbs::GAP)); // bigger than hover previews (#190)
+    SW_HOVER.set(None);
+    let icons_only = shortcuts::icons_only();
+    let (cw, ch) = if icons_only { (124, 92) } else { (thumbs::CARD_W * 3 / 2, thumbs::CARD_H * 3 / 2) };
+    let (mut rects, tw, th) = thumbs::grid(wins.len(), scr * 9 / 10 - 2 * pad, sch * 8 / 10 - 2 * pad, sc(cw), sc(ch), sc(thumbs::GAP)); // bigger than hover previews (#190)
     rects.iter_mut().for_each(|r| *r = RECT { left: r.left + pad, top: r.top + pad, right: r.right + pad, bottom: r.bottom + pad });
     let (w, h) = (tw + 2 * pad, th + 2 * pad);
     SW_CARDS.with_borrow_mut(|(_, ids)| thumbs::unregister(sw, ids));
     SetWindowRgn(sw, CreateRoundRectRgn(0, 0, w + 1, h + 1, rr(18), rr(18)), 1);
     SetWindowPos(sw, HWND_TOPMOST, mon.left + (scr - w) / 2, mon.top + (sch - h) / 2, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
-    let ids = thumbs::register(sw, &wins, &rects);
+    let ids = thumbs::register(sw, &wins, &rects, !icons_only);
     SW_CARDS.set((rects, ids));
 }
 
@@ -749,19 +748,19 @@ unsafe extern "system" fn sw_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
     let (x, y) = ((lp & 0xffff) as i16 as i32, (lp >> 16) as i16 as i32);
     let at = || SW_CARDS.with_borrow(|(r, _)| thumbs::card_at(r, x, y));
     match msg {
-        WM_PAINT => SW.with_borrow(|(v, sel)| SW_CARDS.with_borrow(|(r, ids)| thumbs::paint(hwnd, v, r, ids, Some(*sel)))),
+        WM_PAINT => SW.with_borrow(|(v, sel)| SW_CARDS.with_borrow(|(r, ids)| thumbs::paint(hwnd, v, r, ids, Some(*sel), SW_HOVER.get()))),
         WM_MOUSEACTIVATE => return MA_NOACTIVATE as isize,
-        // the pointer picks a card, a click switches to it, a middle click or × closes it, the wheel steps through
         WM_MOUSEMOVE => {
-            if SW_PT.get().is_some_and(|p| p == cursor()) {
-                return 0;
+            let hovered = at();
+            if SW_HOVER.replace(hovered) != hovered {
+                let mut track = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
+                TrackMouseEvent(&mut track);
+                InvalidateRect(hwnd, null(), 0);
             }
-            SW_PT.set(None);
-            if let Some(k) = at() {
-                if SW.with_borrow_mut(|(_, i)| std::mem::replace(i, k)) != k {
-                    InvalidateRect(hwnd, null(), 0);
-                }
-            }
+        }
+        WM_MOUSELEAVE => {
+            SW_HOVER.set(None);
+            InvalidateRect(hwnd, null(), 0);
         }
         WM_LBUTTONUP | WM_MBUTTONUP => {
             let Some(k) = at() else { return 0 };
@@ -3283,8 +3282,10 @@ unsafe fn open_launcher() -> bool {
     if h.is_null() {
         return false;
     }
-    PostMessageW(h, WM_HOTKEY, 1, (MOD_ALT | MOD_NOREPEAT) as isize | ((VK_SPACE as isize) << 16));
-    true
+    let mut pid = 0;
+    GetWindowThreadProcessId(h, &mut pid);
+    AllowSetForegroundWindow(pid);
+    PostMessageW(h, WM_HOTKEY, 1, 0) != 0
 }
 
 /// Right click on Start: the Win+X menu (Explorer's own is gone with the bar).
@@ -3495,13 +3496,8 @@ unsafe fn tile_windows() {
 unsafe fn click(h: i32, left: bool, mid: bool) {
     match h {
         SEARCH if left => {
-            // our search (rs-launcher listens for Alt+Space); without it the Start panel's own search
-            if std::env::var_os("ProgramFiles").is_some_and(|p| PathBuf::from(p).join(r"rs-search\rs-launcher.exe").is_file()) {
-                if !open_launcher() {
-                    keys(&[VK_MENU, VK_SPACE]);
-                }
-            } else {
-                fly::toggle(fly::Kind::Start);
+            if !open_launcher() {
+                fly::toggle_search();
             }
         }
         // virtual desktops (#83). Task View lives in explorer's shell: without it Win+Tab does nothing (#120), so the button
@@ -3676,7 +3672,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TIMER if wp == 2 => {
             KillTimer(hwnd, 2);
             let h = HOT.get();
-            if h != NONE && !fly::any_open() {
+            if h != NONE && !fly::any_open() && !SWITCHING.load(Relaxed) {
                 let cx = tip_cx(&bar_layout(hwnd), h);
                 // an app button with windows shows their live previews (#92), anything else its tip
                 if !thumbs::show_preview(h, cx) {
@@ -3720,6 +3716,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             fs_update(hwnd);
         }
+        QUICK_SEARCH => click(SEARCH, true, false),
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
         WIN_X => start_menu(),
@@ -3941,7 +3938,7 @@ fn main() {
         SHOWN.set(std::fs::read_to_string(appdata_file("topbar-tray.txt")).ok().map(|s| s.lines().map(str::to_string).collect()));
         load_pins();
         fly::init(GetModuleHandleW(null()));
-        thread::spawn(fly::load_apps);
+        shortcuts::load();
         thread::spawn(winrust_common::eco::auto_loop); // efficiency mode for background CPU hogs while the Game profile is on
         thread::spawn(winrust_common::mem::auto_loop); // standby purge when memory runs short, switched on from the task manager's Speed page
         let hi = GetModuleHandleW(null());
@@ -4052,6 +4049,26 @@ mod pin_match_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn hovering_in_the_switcher_preserves_the_keyboard_target() {
+        use super::*;
+        unsafe {
+            let host = CreateWindowExW(0, wide("STATIC").as_ptr(), null(), WS_POPUP, 0, 0, 80, 40, null_mut(), null_mut(), GetModuleHandleW(null()), null());
+            assert!(!host.is_null());
+            SW.set((vec![host, host], 1));
+            SW_CARDS.set((vec![RECT { left: 0, top: 0, right: 40, bottom: 40 }], vec![]));
+            sw_proc(host, WM_MOUSEMOVE, 0, 10 | (10 << 16));
+            assert_eq!(SW_HOVER.get(), Some(0));
+            assert_eq!(SW.with_borrow(|s| s.1), 1);
+            sw_proc(host, WM_MOUSELEAVE, 0, 0);
+            assert_eq!(SW_HOVER.get(), None);
+            assert_eq!(SW.with_borrow(|s| s.1), 1);
+            SW.take();
+            SW_CARDS.take();
+            DestroyWindow(host);
+        }
+    }
+
     #[test]
     fn magnet_picks_the_nearest_edge_within_reach() {
         let r = windows_sys::Win32::Foundation::RECT { left: 105, top: 50, right: 505, bottom: 350 };

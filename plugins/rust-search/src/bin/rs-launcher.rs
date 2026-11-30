@@ -128,7 +128,8 @@ struct St {
     ta: f32, // target alpha
     slide: f32,
     x: i32,
-    y: i32,
+    center_y: i32,
+    hotkey: Option<winrust_common::shortcuts::Chord>,
     last: Option<Instant>,
     caret: bool,
     mouse: (i32, i32),
@@ -222,16 +223,27 @@ fn target_height(s: &St) -> f32 {
 }
 
 unsafe fn start_anim(h: HWND) {
-    SetTimer(h, T_ANIM, 15, None);
+    if winrust_common::style::bar_anim() { SetTimer(h, T_ANIM, 15, None); } else { step(h); }
+}
+
+unsafe fn init_graphics() {
+    static GRAPHICS: std::sync::Once = std::sync::Once::new();
+    GRAPHICS.call_once(|| {
+        let (mut token, mut input): (usize, GdiplusStartupInput) = (0, zeroed());
+        input.GdiplusVersion = 1;
+        GdiplusStartup(&mut token, &input, null_mut());
+    });
 }
 
 unsafe fn show(h: HWND, run: bool) {
+    if st(|s| s.fonts[F_INPUT] == 0) { apply_style(h); }
+    QUERY_SEQ.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     load_mods(h);
     if run {
         let p = run::programs(); // a few thousand names, ~10 ms: fresh on every open, so new installs show up
         st(|s| s.programs = p);
     }
-    let (x, y) = {
+    let (x, center_y) = {
         let mut pt: POINT = zeroed();
         GetCursorPos(&mut pt);
         let mon = MonitorFromPoint(pt, MONITOR_DEFAULTTOPRIMARY);
@@ -239,7 +251,7 @@ unsafe fn show(h: HWND, run: bool) {
         mi.cbSize = size_of::<MONITORINFO>() as u32;
         GetMonitorInfoW(mon, &mut mi);
         let w = st(|s| (W as f32 * s.scale) as i32);
-        (mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 5)
+        (mi.rcWork.left + (mi.rcWork.right - mi.rcWork.left - w) / 2, mi.rcWork.top + (mi.rcWork.bottom - mi.rcWork.top) / 2)
     };
     st(|s| {
         s.text.clear();
@@ -252,11 +264,12 @@ unsafe fn show(h: HWND, run: bool) {
         }
         (s.top, s.sel, s.sel_f, s.caret) = (0, 0, 0.0, true);
         s.th = target_height(s);
-        (s.height, s.alpha, s.ta, s.slide, s.x, s.y, s.last) = (s.th, 0.0, 1.0, 16.0 * s.scale, x, y, None);
+        (s.height, s.alpha, s.ta, s.slide, s.x, s.center_y, s.last) = (s.th, 0.0, 1.0, 16.0 * s.scale, x, center_y, None);
     });
     let (w, hgt, slide) = st(|s| ((W as f32 * s.scale) as i32, s.height as i32, s.slide as i32));
-    SetLayeredWindowAttributes(h, 0, 0, LWA_ALPHA);
-    SetWindowPos(h, HWND_TOPMOST, x, y + slide, w, hgt, SWP_SHOWWINDOW);
+    let animate = winrust_common::style::bar_anim();
+    SetLayeredWindowAttributes(h, 0, if animate { 0 } else { 255 }, LWA_ALPHA);
+    SetWindowPos(h, HWND_TOPMOST, x, center_y - hgt / 2 + if animate { slide } else { 0 }, w, hgt, SWP_SHOWWINDOW);
     winrust_common::fg::force(h); // a plain SetForegroundWindow may be refused: the card shows, typing goes elsewhere (#72)
     SetTimer(h, T_CARET, 530, None);
     start_anim(h);
@@ -281,7 +294,7 @@ unsafe fn step(h: HWND) {
         let now = Instant::now();
         let dt = s.last.map_or(0.016, |l| (now - l).as_secs_f32()).min(0.05);
         s.last = Some(now);
-        let (k, ks) = (1.0 - (-dt * 20.0).exp(), 1.0 - (-dt * 32.0).exp());
+        let (k, ks) = if winrust_common::style::bar_anim() { (1.0 - (-dt * 20.0).exp(), 1.0 - (-dt * 32.0).exp()) } else { (1.0, 1.0) };
         let mut moving = false;
         let want_row = (s.sel - s.top) as f32;
         ease(&mut s.alpha, s.ta, k, 0.004, &mut moving);
@@ -289,7 +302,7 @@ unsafe fn step(h: HWND) {
         ease(&mut s.slide, 0.0, k, 0.6, &mut moving);
         ease(&mut s.sel_f, want_row, ks, 0.01, &mut moving);
         let gone = s.ta == 0.0 && s.alpha == 0.0;
-        (s.alpha, s.x, s.y + s.slide as i32, (W as f32 * s.scale) as i32, s.height.round() as i32, moving, gone, s.round_with_region)
+        (s.alpha, s.x, s.center_y - s.height.round() as i32 / 2 + s.slide as i32, (W as f32 * s.scale) as i32, s.height.round() as i32, moving, gone, s.round_with_region)
     });
     SetLayeredWindowAttributes(h, 0, (alpha * 255.0).round() as u8, LWA_ALPHA);
     // no z-order change: show() put the card on top, and raising it every frame covered the IME candidate list (#138)
@@ -303,6 +316,16 @@ unsafe fn step(h: HWND) {
         ShowWindow(h, SW_HIDE);
         KillTimer(h, T_ANIM);
         KillTimer(h, T_CARET);
+        KillTimer(h, T_DEBOUNCE);
+        st(|s| {
+            s.results = Vec::new();
+            s.programs = Vec::new();
+            s.run_src = Vec::new();
+            for (_, icon) in std::mem::take(&mut s.icons) {
+                if icon != 0 { DestroyIcon(icon as _); }
+            }
+        });
+        winrust_common::mem::trim_self();
     } else if !moving {
         KillTimer(h, T_ANIM);
     }
@@ -751,7 +774,8 @@ unsafe fn apply_style(main: HWND) {
 unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if m == winrust_common::style::msg() {
         winrust_common::style::reload();
-        apply_style(h);
+        sync_shortcut(h);
+        if st(|s| s.fonts[F_INPUT] != 0) { apply_style(h); }
         InvalidateRect(h, null(), 0);
         return 0;
     }
@@ -971,8 +995,11 @@ unsafe extern "system" fn wndproc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LR
             let done = std::mem::take(&mut *ICONS_DONE.lock().unwrap());
             st(|s| {
                 for (p, i) in done {
-                    if let Some(old) = s.icons.insert(p, i).filter(|o| *o != 0 && *o != i) {
-                        DestroyIcon(old as _);
+                    if let Some(slot) = s.icons.get_mut(&p) {
+                        let old = std::mem::replace(slot, i);
+                        if old != 0 && old != i { DestroyIcon(old as _); }
+                    } else if i != 0 {
+                        DestroyIcon(i as _); // the card closed while the worker was loading this icon
                     }
                 }
             });
@@ -1536,6 +1563,7 @@ fn purge_view(s: &St) -> Option<PView> {
 }
 
 unsafe fn draw_purge(dc: HDC, w: i32, v: &View, pv: &PView) {
+    init_graphics();
     let s = v.scale;
     let p = |x: i32| (x as f32 * s).round() as i32;
     let top = p(INPUT_H + PAD);
@@ -1645,7 +1673,7 @@ unsafe fn place_ime(h: HWND) {
 
 unsafe fn ensure_icons(h: HWND) {
     st(|s| {
-        if s.icons.len() > 300 {
+        if s.icons.len() > MAX_ROWS * 4 {
             for (_, i) in s.icons.drain() {
                 if i != 0 {
                     DestroyIcon(i as _);
@@ -1724,6 +1752,17 @@ unsafe fn fill(dc: HDC, l: i32, t: i32, r: i32, b: i32, c: Rgb) {
     DeleteObject(br);
 }
 
+unsafe fn rounded_fill(dc: HDC, l: i32, t: i32, r: i32, b: i32, radius: i32, color: Rgb) {
+    let brush = GetStockObject(DC_BRUSH);
+    let old_brush = SelectObject(dc, brush);
+    let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
+    SetDCBrushColor(dc, rgb(color));
+    let d = if style().square() { 0 } else { radius * 2 };
+    RoundRect(dc, l, t, r, b, d, d);
+    SelectObject(dc, old_pen);
+    SelectObject(dc, old_brush);
+}
+
 unsafe fn round_rect(g: *mut GpGraphics, x: f32, y: f32, w: f32, h: f32, r: f32, c: Rgb) {
     let r = if style().square() { 0.5 } else { r }; // a hair of a radius: zero-size arcs would drop the whole shape
     let mut path: *mut GpPath = null_mut();
@@ -1758,16 +1797,11 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
     let (rows_top, row_h) = (p(INPUT_H + PAD), ROW_H as f32 * s);
     let nrows = v.rows.len();
 
-    // anti-aliased shapes first, then text on top
-    let mut g: *mut GpGraphics = null_mut();
-    GdipCreateFromHDC(dc, &mut g);
-    GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
     if nrows > 0 && v.purge.is_none() {
-        let y = rows_top as f32 + v.sel_f * row_h;
-        round_rect(g, p(PAD) as f32, y + 2.0 * s, (w - 2 * p(PAD)) as f32, row_h - 4.0 * s, 10.0 * s, c_sel());
-        round_rect(g, p(PAD + 4) as f32, y + row_h / 2.0 - 10.0 * s, 3.0 * s, 20.0 * s, 1.5 * s, c_accent());
+        let y = rows_top + (v.sel_f * row_h).round() as i32;
+        rounded_fill(dc, p(PAD), y + p(2), w - p(PAD), y + row_h as i32 - p(2), p(10), c_sel());
+        rounded_fill(dc, p(PAD + 4), y + p(16), p(PAD + 7), y + p(36), p(2), c_accent());
     }
-    GdipDeleteGraphics(g);
 
     // input row
     let mid = p(INPUT_H) / 2;
@@ -1841,6 +1875,7 @@ unsafe fn draw(dc: HDC, w: i32, hgt: i32, v: &View) {
     if let Some((l, t, hot)) = v.menu {
         let (mw, pad, ih) = (p(MENU_W), p(MENU_PAD), p(MENU_ITEM_H));
         let mh = pad * 2 + menu_len() as i32 * ih;
+        init_graphics();
         let mut g: *mut GpGraphics = null_mut();
         GdipCreateFromHDC(dc, &mut g);
         GdipSetSmoothingMode(g, SmoothingModeAntiAlias);
@@ -1889,6 +1924,14 @@ fn search_host_guard() {
     }
 }
 
+unsafe fn sync_shortcut(h: HWND) {
+    let desired = winrust_common::shortcuts::Action::Search.read();
+    if st(|s| s.hotkey == Some(desired)) { return; }
+    UnregisterHotKey(h, 1);
+    let ok = RegisterHotKey(h, 1, desired.mods | MOD_NOREPEAT, desired.key) != 0;
+    st(|s| s.hotkey = ok.then_some(desired));
+}
+
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("--check") {
         std::process::exit(mods_rt::check_cli(&std::env::args().nth(2).unwrap_or_default()));
@@ -1903,14 +1946,12 @@ fn main() {
         std::process::exit(if ok { 0 } else { 1 });
     }
     unsafe {
+        let guard = windows_sys::Win32::System::Threading::CreateMutexW(null(), 0, wide("Local\\WinRust-rs-launcher").as_ptr());
+        if !guard.is_null() && GetLastError() == ERROR_ALREADY_EXISTS { return; }
         SetProcessDPIAware();
         let dc = GetDC(null_mut());
         let scale = GetDeviceCaps(dc, LOGPIXELSX as i32) as f32 / 96.0;
         ReleaseDC(null_mut(), dc);
-
-        let (mut token, mut input): (usize, GdiplusStartupInput) = (0, zeroed());
-        input.GdiplusVersion = 1;
-        GdiplusStartup(&mut token, &input, null_mut());
 
         let hi = GetModuleHandleW(null());
         let cls = wide("rs_launcher");
@@ -1934,12 +1975,7 @@ fn main() {
         }
 
         st(|s| s.scale = scale);
-        apply_style(main);
-
-        if RegisterHotKey(main, 1, MOD_ALT | MOD_NOREPEAT, VK_SPACE as u32) == 0 {
-            MessageBoxW(null_mut(), wide(winrust_common::t!("Alt+Space занят (запускатель уже работает?)", "Alt+Space is taken (is the launcher already running?)", ja: "Alt+Space は使用中です（ランチャーが既に実行中では？）", pt: "Alt+Space está em uso (o iniciador já está em execução?)", zh: "Alt+Space 已被占用（启动器是否已在运行？）")).as_ptr(), wide("rs launcher").as_ptr(), MB_ICONERROR);
-            return;
-        }
+        sync_shortcut(main);
         load_mods(main);
         run_startups(&st(|s| s.mods.clone()));
         // SearchHost is started by svchost as a packaged app, which ignores the IFEO block the installer sets: end it whenever it appears.
@@ -1948,6 +1984,7 @@ fn main() {
         if blocked {
             std::thread::spawn(|| search_host_guard());
         }
+        winrust_common::mem::trim_self();
         let mut msg: MSG = zeroed();
         while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
             TranslateMessage(&msg);

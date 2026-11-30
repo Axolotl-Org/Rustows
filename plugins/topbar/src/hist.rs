@@ -28,6 +28,7 @@ pub fn push(v: &mut Vec<String>, mut s: String) {
     }
     if s.len() > 32_768 {
         s.truncate(s.floor_char_boundary(32_768));
+        s.shrink_to_fit();
     }
     v.retain(|x| *x != s);
     v.insert(0, s);
@@ -68,7 +69,7 @@ pub unsafe fn on_update(bar: HWND) {
     if !h.is_null() {
         let p = GlobalLock(h as _) as *const u16;
         if !p.is_null() {
-            let n = (0..GlobalSize(h as _) / 2).take_while(|&i| *p.add(i) != 0).count();
+            let n = (0..(GlobalSize(h as _) / 2).min(32_768)).take_while(|&i| *p.add(i) != 0).count();
             s = Some(String::from_utf16_lossy(std::slice::from_raw_parts(p, n)));
             GlobalUnlock(h as _);
         }

@@ -18,6 +18,7 @@ pub(crate) unsafe fn style_menu() {
         fly::MItem::new(t!("Прятать панель, пока она не нужна", "Hide the bar until needed", ja: "必要なときだけバーを表示", pt: "Esconder a barra até ser necessária", zh: "不用时隐藏任务栏")).on(st::autohide()),
         fly::MItem::new(t!("Анимации панели задач", "Taskbar animations", ja: "タスクバーのアニメーション", pt: "Animações da barra de tarefas", zh: "任务栏动画")).on(st::bar_anim()),
         fly::MItem::new(t!("Окна и мониторы", "Windows and monitors", ja: "ウィンドウとモニター", pt: "Janelas e monitores", zh: "窗口与显示器")).hint("›"),
+        fly::MItem::new(shortcuts::title()).hint("›"),
         fly::MItem::new(t!("Сбросить всё по умолчанию…", "Reset everything to defaults…", ja: "すべて初期設定に戻す…", pt: "Restaurar tudo ao padrão…", zh: "将所有设置恢复默认…")).danger().sep(),
     ];
     gear_page("\u{E713}", t!("Настройки панели", "Bar settings", ja: "バーの設定", pt: "Configurações da barra", zh: "任务栏设置"), t!("Вид панели и программ WinRust", "Look of the bar and the WinRust programs", ja: "バーと WinRust プログラムの外観", pt: "Aparência da barra e dos programas da WinRust", zh: "任务栏与 WinRust 程序的外观"), items, |i| match i {
@@ -39,7 +40,8 @@ pub(crate) unsafe fn style_menu() {
             style_menu();
         }
         11 => windows_page(),
-        12 => reset_page(),
+        12 => shortcuts::page(),
+        13 => reset_page(),
         _ => {}
     });
 }
@@ -351,6 +353,7 @@ pub(crate) unsafe fn windows_page() {
         fly::MItem::head(t!("Несколько мониторов", "Several monitors", ja: "複数のモニター", pt: "Vários monitores", zh: "多显示器")),
         fly::MItem::new(t!("Панель на каждом мониторе", "A bar on every monitor", ja: "すべてのモニターにバー", pt: "Uma barra em cada monitor", zh: "每个显示器都有任务栏")).on(second::enabled()),
         fly::MItem::new(t!("Alt+Tab показывает окна только своего монитора", "Alt+Tab shows only the windows of its monitor", ja: "Alt+Tab はそのモニターのウィンドウだけを表示", pt: "Alt+Tab mostra só as janelas do próprio monitor", zh: "Alt+Tab 只显示本显示器上的窗口")).on(st::alttab_per_monitor()),
+        fly::MItem::new(t!("Только значки в Alt+Tab", "Icons only in Alt+Tab", ja: "Alt+Tab はアイコンのみ", pt: "Apenas ícones no Alt+Tab", zh: "Alt+Tab 仅显示图标")).on(shortcuts::icons_only()),
     ];
     gear_page("\u{E7F4}", t!("Окна и мониторы", "Windows and monitors", ja: "ウィンドウとモニター", pt: "Janelas e monitores", zh: "窗口与显示器"), t!("Как ведут себя окна", "How windows behave", ja: "ウィンドウの動作", pt: "Como as janelas se comportam", zh: "窗口的行为"), items, |i| {
         match i {
@@ -361,6 +364,7 @@ pub(crate) unsafe fn windows_page() {
                 relook(true);
             }
             6 => st::set_alttab_per_monitor(!st::alttab_per_monitor()),
+            7 => shortcuts::set_icons(!shortcuts::icons_only()),
             _ => return style_menu(),
         }
         windows_page();
@@ -494,6 +498,11 @@ pub(crate) unsafe fn reset_page() {
     let items = vec![fly::MItem::new(t!("Да, сбросить", "Yes, reset", ja: "はい、リセットします", pt: "Sim, restaurar", zh: "是，重置")).danger(), fly::MItem::new(t!("Отмена", "Cancel", ja: "キャンセル", pt: "Cancelar", zh: "取消"))];
     gear_page("\u{E777}", t!("Сбросить всё?", "Reset everything?", ja: "すべてをリセットしますか?", pt: "Restaurar tudo?", zh: "全部重置？"), t!("Тема, цвета, панель. Сохранённые виды останутся", "Theme, colors, bar. Saved looks stay", ja: "テーマ、色、バー。保存した外観は残ります", pt: "Tema, cores, barra. As aparências salvas permanecem", zh: "主题、颜色、任务栏。已保存的外观保留"), items, |i| {
         if i == 0 {
+            shortcuts::set_icons(false);
+            for action in [i18n::shortcuts::Action::Search, i18n::shortcuts::Action::Switch] {
+                if let Err(e) = action.save(action.default_chord()) { shortcuts::error(&e.to_string()); }
+            }
+            shortcuts::load();
             i18n::style::reset_all();
             relook(true);
         }

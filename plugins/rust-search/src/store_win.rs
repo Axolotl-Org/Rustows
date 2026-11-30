@@ -181,6 +181,7 @@ fn hit_at(x: i32, y: i32) -> Option<Hit> {
 }
 
 pub unsafe fn open(main: HWND) {
+    init_graphics();
     let old = ss(|s| s.hwnd) as HWND;
     if !old.is_null() && IsWindow(old) != 0 {
         ShowWindow(old, SW_RESTORE);
