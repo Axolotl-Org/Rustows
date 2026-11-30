@@ -706,7 +706,7 @@ unsafe fn alt_close() {
         w
     });
     if let Some(w) = w {
-        PostMessageW(w, WM_CLOSE, 0, 0);
+        close_window(w);
     }
     if SW.with_borrow(|(v, _)| v.is_empty()) {
         alt_done(true);
@@ -2903,9 +2903,14 @@ unsafe fn key_up(vk: u16) {
     SendInput(1, &i, size_of::<INPUT>() as i32);
 }
 
-/// WM_CLOSE. A window of an elevated app ignores it from our normal-rights process (UIPI), so then
+/// WM_CLOSE (or hide to tray for Spotify so closing its window doesn't stop playback).
+/// A window of an elevated app ignores WM_CLOSE from our normal-rights process (UIPI), so then
 /// ask for admin once (UAC) and let an elevated taskkill send the close request.
-unsafe fn close_window(w: HWND) {
+pub(crate) unsafe fn close_window(w: HWND) {
+    if exe_of(w).ends_with("\\spotify.exe") {
+        ShowWindow(w, SW_HIDE);
+        return;
+    }
     if PostMessageW(w, WM_CLOSE, 0, 0) == 0 {
         let mut pid = 0u32;
         GetWindowThreadProcessId(w, &mut pid);

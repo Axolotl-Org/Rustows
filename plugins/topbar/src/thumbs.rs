@@ -227,7 +227,7 @@ pub(crate) unsafe extern "system" fn pv_proc(hwnd: HWND, msg: u32, wp: WPARAM, l
             let Some((k, w, r)) = PV.with_borrow(|p| card_at(&p.1, x, y).map(|k| (k, p.0[k], p.1[k]))) else { return 0 };
             let c = close_rect(&r);
             if msg == WM_MBUTTONUP || (x >= c.left && x < c.right && y >= c.top && y < c.bottom) {
-                PostMessageW(w, WM_CLOSE, 0, 0);
+                close_window(w);
                 let mut rest = PV.with_borrow(|p| p.0.clone());
                 rest.remove(k);
                 if rest.is_empty() {
