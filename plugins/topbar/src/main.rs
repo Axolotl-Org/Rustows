@@ -259,6 +259,8 @@ thread_local! {
     static SCALE: Cell<f32> = const { Cell::new(1.0) };
     static FS_WND: Cell<isize> = const { Cell::new(0) }; // the window last seen fullscreen (fullscreen_now)
     static FS_OFF: Cell<u64> = const { Cell::new(0) }; // when a fullscreen window was last missing, ms (0 = it is there)
+    static FS_EDGE_T: Cell<u64> = const { Cell::new(0) }; // when cursor started dwelling at edge during fullscreen
+    static FS_PEEK: Cell<bool> = const { Cell::new(false) }; // user revealed the bar over a fullscreen app
     static OLD_STATE: Cell<usize> = const { Cell::new(ABS_ALWAYSONTOP as usize) };
     static BAT: Cell<(i32, bool)> = const { Cell::new((-1, false)) }; // (percent or -1 = no battery, on AC)
     static VOL: Cell<(i32, bool)> = const { Cell::new((-1, false)) }; // (percent or -1 = unknown, muted)
@@ -1918,8 +1920,9 @@ unsafe fn bar_step(hwnd: HWND) {
         ShowWindow(hwnd, SW_SHOWNOACTIVATE);
     }
     let (px, py) = bar_pos();
-    // on top of the other topmost windows only when it comes back; sliding away must not raise it over a fullscreen game
-    SetWindowPos(hwnd, HWND_TOPMOST, px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if shown { 0 } else { SWP_NOZORDER });
+    // on top of the other topmost windows when revealing or settled visible; sliding away must not raise it over a fullscreen game
+    let raise = target > 0.0 && (shown || p == target);
+    SetWindowPos(hwnd, HWND_TOPMOST, px, py, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | if raise { 0 } else { SWP_NOZORDER });
     if p == target {
         KillTimer(hwnd, 5);
         if p == 0.0 {
@@ -2010,21 +2013,75 @@ unsafe fn desktop_now() -> bool {
     BTNS.with_borrow(|b| b.iter().flat_map(|b| &b.wins).all(|&w| IsIconic(w) != 0))
 }
 
+/// True when the mouse cursor is visible (not hidden by a fullscreen game capturing the pointer).
+pub(crate) unsafe fn cursor_free() -> bool {
+    let mut ci: CURSORINFO = zeroed();
+    ci.cbSize = size_of::<CURSORINFO>() as u32;
+    GetCursorInfo(&mut ci) != 0 && (ci.flags & CURSOR_SHOWING) != 0
+}
+
 unsafe fn fs_update(hwnd: HWND) {
     second::update(hwnd);
-    let fs = fs_settled(fullscreen_now(hwnd));
-    // a fullscreen game keeps the screen: the pointer at the bottom edge does not bring the bar (games park it at the
-    // edges all the time); Win opens Start, which brings the bar with it
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
     // desktop in front: the bar leaves 2 s after the pointer does and comes back at the bottom edge (an open flyout keeps it)
     let now = now_ms();
     let sh = GetSystemMetrics(SM_CYSCREEN);
     let sw = GetSystemMetrics(SM_CXSCREEN);
-    let over = if vert() {
-        if i18n::style::side() == i18n::style::Side::Left { pt.x <= 0 || (pt.x < bar_h() && BAR_P.get() > 0.0) } else { pt.x >= sw - 1 || (pt.x >= sw - bar_h() && BAR_P.get() > 0.0) }
-    } else if at_top() { pt.y <= 0 || (pt.y < bar_h() && BAR_P.get() > 0.0) } else { pt.y >= sh - 1 || (pt.y >= sh - bar_h() - dock_gap() && BAR_P.get() > 0.0) };
-    if fs || !(i18n::style::autohide() || desktop_now() || dock_covered()) || fly::any_open() || over {
+    // Strictly check primary monitor bounds [0, sw) x [0, sh) so touching the edge of another monitor never opens this bar
+    let on_primary = pt.x >= 0 && pt.x < sw && pt.y >= 0 && pt.y < sh;
+    let at_edge = on_primary && if vert() {
+        if i18n::style::side() == i18n::style::Side::Left { pt.x <= 0 } else { pt.x >= sw - 1 }
+    } else if at_top() {
+        pt.y <= 0
+    } else {
+        pt.y >= sh - 1
+    };
+    let over = on_primary && (at_edge || (BAR_P.get() > 0.0 && if vert() {
+        if i18n::style::side() == i18n::style::Side::Left { pt.x < bar_h() } else { pt.x >= sw - bar_h() }
+    } else if at_top() {
+        pt.y < bar_h()
+    } else {
+        pt.y >= sh - bar_h() - dock_gap()
+    }));
+
+    let fg_mon = fg_covers(hwnd);
+    let raw_fs = fg_mon.is_some_and(|m| (m.left, m.top) == (0, 0));
+    // Opening Start/a flyout immediately reveals the bar over any fullscreen app.
+    // Dwelling a visible (non-captured) cursor at the primary monitor edge for 120 ms also peeks the bar over fullscreen apps.
+    if fly::any_open() {
+        FS_PEEK.set(true);
+        FS_EDGE_T.set(0);
+    } else if raw_fs {
+        if FS_PEEK.get() {
+            if over {
+                DESK_T.set(now);
+            } else if now.saturating_sub(DESK_T.get()) >= 400 {
+                FS_PEEK.set(false);
+            }
+        } else if at_edge && cursor_free() {
+            if FS_EDGE_T.get() == 0 {
+                FS_EDGE_T.set(now);
+            } else if now.saturating_sub(FS_EDGE_T.get()) >= 120 {
+                FS_PEEK.set(true);
+                FS_EDGE_T.set(0);
+                DESK_T.set(now);
+            }
+        } else {
+            FS_EDGE_T.set(0);
+        }
+    } else {
+        FS_PEEK.set(false);
+        FS_EDGE_T.set(0);
+    }
+
+    let fs = if fly::any_open() || FS_PEEK.get() {
+        FS_OFF.set(0);
+        false
+    } else {
+        fs_settled(raw_fs)
+    };
+    if !FS_PEEK.get() && (fs || !(i18n::style::autohide() || desktop_now() || dock_covered()) || fly::any_open() || over) {
         DESK_T.set(now);
     }
     let hide_delay = if i18n::style::autohide() {
@@ -2032,7 +2089,7 @@ unsafe fn fs_update(hwnd: HWND) {
     } else {
         2000
     };
-    let desk = !fs && now.saturating_sub(DESK_T.get()) >= hide_delay;
+    let desk = !fs && !FS_PEEK.get() && now.saturating_sub(DESK_T.get()) >= hide_delay;
     if DESK_HIDE.swap(desk, Relaxed) != desk {
         bar_anim(hwnd);
     }
@@ -2044,9 +2101,8 @@ unsafe fn fs_update(hwnd: HWND) {
         }
         bar_anim(hwnd);
     }
-    // the 50 ms watch is only needed while the pointer decides (auto-hide, dock, desktop, bar away); otherwise
-    // the foreground event, ABN_FULLSCREENAPP and the 1 s tick call this
-    let poll = i18n::style::autohide() || dock() || desktop_now() || DESK_HIDE.load(Relaxed) || FS_OFF.get() != 0;
+    // the 50 ms watch is needed whenever the pointer can reveal/hide the bar (auto-hide, dock, desktop, bar away, or fullscreen)
+    let poll = i18n::style::autohide() || dock() || desktop_now() || DESK_HIDE.load(Relaxed) || FULLSCREEN.load(Relaxed) || fg_mon.is_some() || FS_OFF.get() != 0 || FS_PEEK.get();
     if FS_POLL.replace(poll) != poll {
         if poll {
             SetTimer(hwnd, 3, 50, None);
@@ -3646,7 +3702,19 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             InvalidateRect(hwnd, null(), 0);
         }
         WM_TIMER if wp == 5 => bar_step(hwnd),
-        WIN_START => fly::toggle(fly::Kind::Start),
+        WIN_START => {
+            fly::toggle(fly::Kind::Start);
+            if fly::any_open() {
+                FS_OFF.set(0);
+                FS_PEEK.set(true);
+                FULLSCREEN.store(false, Relaxed);
+                DESK_HIDE.store(false, Relaxed);
+                DESK_T.set(now_ms());
+                bar_anim(hwnd);
+                SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+            fs_update(hwnd);
+        }
         ALT_TAB => alt_tab(wp == 1),
         WIN_NUM => win_num(wp),
         WIN_X => start_menu(),

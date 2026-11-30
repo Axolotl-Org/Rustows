@@ -96,12 +96,19 @@ pub(crate) unsafe fn update(main: HWND) {
     let covered = fg_covers(main).map(|m| [m.left, m.top, m.right, m.bottom]);
     let mut pt = POINT { x: 0, y: 0 };
     GetCursorPos(&mut pt);
+    let free = cursor_free();
     for (w, m) in list {
         let shown = IsWindowVisible(w) != 0;
         let b = bar_rect(m, height(), at_top());
-        let edge = if at_top() { pt.y <= m[1] } else { pt.y >= m[3] - 1 };
-        let over = pt.x >= b[0] && pt.x < b[2] && (edge || (shown && pt.y >= b[1] && pt.y < b[3]));
-        let show = covered != Some(m) && (!i18n::style::autohide() || over || fly::any_open());
+        let on_mon = pt.x >= m[0] && pt.x < m[2] && pt.y >= m[1] && pt.y < m[3];
+        let edge = on_mon && if at_top() { pt.y <= m[1] } else { pt.y >= m[3] - 1 };
+        let over = on_mon && (edge || (shown && pt.y >= b[1] && pt.y < b[3]));
+        let fs_mon = covered == Some(m);
+        let show = if fs_mon {
+            (edge && free) || (shown && over)
+        } else {
+            !i18n::style::autohide() || over
+        };
         if show != shown {
             if show {
                 SetWindowPos(w, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);

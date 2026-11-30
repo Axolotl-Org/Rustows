@@ -3,6 +3,7 @@ use super::*;
 
 static TILE_KEY_DOWN: AtomicBool = AtomicBool::new(false);
 static WIN_HELD: AtomicBool = AtomicBool::new(false);
+static WIN_DOWN_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The Windows "Run" box. `rundll32 shell32.dll,#61` cannot do it: ordinal 61 is RunFileDlg(hwnd, icon, dir, title,
 /// prompt, flags) and rundll32 passes other arguments. Its own thread: the box runs a modal loop until closed.
@@ -222,7 +223,12 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
             if k.vkCode == VK_LWIN as u32 || k.vkCode == VK_RWIN as u32 {
                 if down {
                     // Only the initial press sets WIN_ALONE; key auto-repeat while holding Win+E must not reset it!
-                    if !WIN_HELD.swap(true, Relaxed) {
+                    // Guard against a missed keyup (e.g. UAC / elevated fullscreen window): if > 600 ms elapsed since the
+                    // last Win keydown, treat this as a fresh press.
+                    let now = now_ms();
+                    let prev = WIN_DOWN_MS.swap(now, Relaxed);
+                    let fresh = !WIN_HELD.swap(true, Relaxed) || now.saturating_sub(prev) > 600;
+                    if fresh {
                         WIN_ALONE.store(true, Relaxed);
                     }
                 } else {
@@ -234,8 +240,8 @@ pub(crate) unsafe extern "system" fn kb_hook(n: i32, w: WPARAM, l: LPARAM) -> LR
                         return 1;
                     }
                 }
-            } else {
-                // Any other key (down OR up, in case a RegisterHotKey swallowed keydown) cancels a lone Win press
+            } else if down {
+                // Only another key's press (not releasing a key like W held before pressing Win in a game) cancels lone Win
                 WIN_ALONE.store(false, Relaxed);
             }
         }
