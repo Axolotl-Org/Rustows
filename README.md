@@ -8,15 +8,15 @@
 
 The taskbar, file manager, search, Task Manager and more, rebuilt in Rust. Choose what you install and make the desktop your own.
 
-[![Release](https://img.shields.io/github/v/release/admissble/WinRust?style=for-the-badge&label=release&color=eeeeee&labelColor=181818)](https://github.com/admissble/WinRust/releases)
-[![Downloads](https://img.shields.io/github/downloads/admissble/WinRust/total?style=for-the-badge&label=downloads&color=eeeeee&labelColor=181818)](https://github.com/admissble/WinRust/releases)
-[![Build](https://img.shields.io/github/actions/workflow/status/admissble/WinRust/build.yml?branch=main&style=for-the-badge&label=build&color=eeeeee&labelColor=181818)](https://github.com/admissble/WinRust/actions)
+[![Release](https://img.shields.io/github/v/release/admissble/WinRust-Plus?style=for-the-badge&label=release&color=eeeeee&labelColor=181818)](https://github.com/admissble/WinRust-Plus/releases)
+[![Downloads](https://img.shields.io/github/downloads/admissble/WinRust-Plus/total?style=for-the-badge&label=downloads&color=eeeeee&labelColor=181818)](https://github.com/admissble/WinRust-Plus/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/admissble/WinRust-Plus/build.yml?branch=main&style=for-the-badge&label=build&color=eeeeee&labelColor=181818)](https://github.com/admissble/WinRust-Plus/actions)
 
 ![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-222222?style=flat-square)
 ![Rust](https://img.shields.io/badge/Built%20with-Rust-222222?style=flat-square)
 ![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-222222?style=flat-square)
 
-[Download](https://github.com/admissble/WinRust/releases) · [Install](#install) · [What's inside](#whats-included) · [Source](#build-from-source)
+[Download](https://github.com/admissble/WinRust-Plus/releases) · [Install](#install) · [What's inside](#whats-included) · [Source](#build-from-source)
 
 </div>
 
@@ -27,6 +27,12 @@ The taskbar, file manager, search, Task Manager and more, rebuilt in Rust. Choos
 WinRust Plus brings a taskbar, file manager, search, Task Manager, and everyday utilities together in one installer. The suite includes RustPad and Rust Control, along with taskbar transparency controls and updates to process grouping and memory use in Task Manager.
 
 The custom installer lets you choose each component. You can start with a single app and add more later.
+
+## Memory usage
+
+![Task Manager showing WinRust Plus processes using 27.1 MB of memory](docs/screenshots/ram-usage.png)
+
+In this Task Manager capture, the seven WinRust Plus processes shown use **27.1 MB combined**. Memory use will vary with your setup and which components are running.
 
 ## What's included
 
@@ -46,7 +52,7 @@ The custom installer lets you choose each component. You can start with a single
 
 ## Install
 
-1. Download the latest installer from [Releases](https://github.com/admissble/WinRust/releases).
+1. Download the latest installer from [Releases](https://github.com/admissble/WinRust-Plus/releases).
 2. Run it as administrator.
 3. Choose the components you want in Custom installation and review the changes before installing.
 
