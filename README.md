@@ -1,12 +1,22 @@
 <div align="center">
 
+<img src="assets/winrust-plus-logo.png" alt="WinRust Plus" width="190">
+
 # WinRust Plus
 
-**The Windows tools you use every day, rebuilt with Rust.**
+**Windows, with less in the way.**
 
-A lighter desktop, shaped around the way you work. Install the whole suite or choose only the components you want.
+The taskbar, file manager, search, Task Manager and more, rebuilt in Rust. Choose what you install and make the desktop your own.
 
-[Download](https://github.com/admissble/WinRust/releases) · [What's included](#whats-included) · [Build from source](#build-from-source)
+[![Release](https://img.shields.io/github/v/release/admissble/WinRust?style=for-the-badge&label=release&color=eeeeee&labelColor=181818)](https://github.com/admissble/WinRust/releases)
+[![Downloads](https://img.shields.io/github/downloads/admissble/WinRust/total?style=for-the-badge&label=downloads&color=eeeeee&labelColor=181818)](https://github.com/admissble/WinRust/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/admissble/WinRust/build.yml?branch=main&style=for-the-badge&label=build&color=eeeeee&labelColor=181818)](https://github.com/admissble/WinRust/actions)
+
+![Windows](https://img.shields.io/badge/Windows-10%20%2F%2011-222222?style=flat-square)
+![Rust](https://img.shields.io/badge/Built%20with-Rust-222222?style=flat-square)
+![License](https://img.shields.io/badge/License-MIT%20%2F%20Apache--2.0-222222?style=flat-square)
+
+[Download](https://github.com/admissble/WinRust/releases) · [Install](#install) · [What's inside](#whats-included) · [Source](#build-from-source)
 
 </div>
 
