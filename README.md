@@ -2,7 +2,7 @@
 
 <img src="assets/winrust-plus-logo.png" alt="WinRust Plus" width="190">
 
-# WinRust Plus
+# Rustows
 
 **Windows, with less in the way.**
 
